@@ -120,6 +120,7 @@
             gap: 8px;
             animation: fadeIn 0.3s ease;
         }
+        .badge.was-waiting { background: #fef3c7; color: #92400e; }
         .badge .remove {
             cursor: pointer;
             background: rgba(0,0,0,0.1);
@@ -145,6 +146,16 @@
             background: #d1fae5;
             padding: 4px 10px;
             border-radius: 10px;
+        }
+
+        .priority-note {
+            font-size: 12px;
+            color: #92400e;
+            background: #fffbeb;
+            border: 1px solid #fde68a;
+            border-radius: 10px;
+            padding: 8px 12px;
+            margin-bottom: 12px;
         }
 
         .court-card {
@@ -181,11 +192,13 @@
             display: flex;
             align-items: center;
             justify-content: center;
+            gap: 6px;
             min-height: 64px;
             color: var(--text-main);
         }
         .player-slot.empty { color: var(--text-muted); font-weight: 400; font-style: italic; background: #fafafa; }
         .player-slot.waiting { background: #fffbeb; color: #b45309; }
+        .priority-tag { font-size: 13px; }
 
         .empty-state {
             text-align: center;
@@ -268,6 +281,7 @@
         let courtsCount = 1;
         let roundNumber = 0;
         let lastSignature = null; // fingerprint of the previous court grouping, so "shuffle again" avoids repeats
+        let lastWaitingList = []; // những người đã ngồi ngoài ở lượt ghép TRƯỚC (đã chốt) — sẽ được ưu tiên vào sân ở lượt ghép mới tiếp theo
 
         const courtInput = document.getElementById('courtsCount');
         const playerInput = document.getElementById('playerInput');
@@ -288,6 +302,11 @@
                 if (savedCourts) courtsCount = parseInt(savedCourts.value) || 1;
             } catch (e) { courtsCount = 1; }
 
+            try {
+                const savedWaiting = await window.storage.get('lastWaiting');
+                if (savedWaiting) lastWaitingList = JSON.parse(savedWaiting.value);
+            } catch (e) { lastWaitingList = []; }
+
             courtInput.value = courtsCount;
             renderPlayers();
         }
@@ -298,6 +317,14 @@
                 await window.storage.set('courtsCount', courtsCount.toString());
             } catch (e) {
                 console.error('Không lưu được dữ liệu:', e);
+            }
+        }
+
+        async function saveWaitingList() {
+            try {
+                await window.storage.set('lastWaiting', JSON.stringify(lastWaitingList));
+            } catch (e) {
+                console.error('Không lưu được danh sách ưu tiên:', e);
             }
         }
 
@@ -321,7 +348,9 @@
 
         function removePlayer(name) {
             players = players.filter(p => p !== name);
+            lastWaitingList = lastWaitingList.filter(p => p !== name);
             saveData();
+            saveWaitingList();
             renderPlayers();
         }
 
@@ -340,7 +369,9 @@
                 players = [];
                 roundNumber = 0;
                 lastSignature = null;
+                lastWaitingList = [];
                 saveData();
+                saveWaitingList();
                 renderPlayers();
                 resultsContainer.innerHTML = '';
             }
@@ -353,12 +384,13 @@
                 return;
             }
 
-            playersContainer.innerHTML = players.map(p =>
-                `<span class="badge">
-                    ${p}
+            playersContainer.innerHTML = players.map(p => {
+                const wasWaiting = lastWaitingList.includes(p);
+                return `<span class="badge${wasWaiting ? ' was-waiting' : ''}">
+                    ${wasWaiting ? '🔥 ' : ''}${p}
                     <span class="remove" onclick="removePlayer('${p}')">✕</span>
-                </span>`
-            ).join('');
+                </span>`;
+            }).join('');
         }
 
         // Fisher-Yates
@@ -369,6 +401,14 @@
                 [a[i], a[j]] = [a[j], a[i]];
             }
             return a;
+        }
+
+        // Tạo thứ tự xếp: nhóm ưu tiên (đã ngồi ngoài lượt trước) được xáo trong chính nhóm
+        // của mình rồi đặt LÊN ĐẦU danh sách, phần còn lại xáo riêng rồi nối vào sau.
+        // Vì buildCourts() lấp đầy sân theo thứ tự từ đầu mảng, nhóm ưu tiên sẽ luôn
+        // được xếp vào sân trước (miễn là còn đủ chỗ), tránh việc ngồi ngoài 2 lần liên tiếp.
+        function buildBaseOrder(priority, rest) {
+            return shuffleArray(priority).concat(shuffleArray(rest));
         }
 
         // Groups shuffled players into courts, returns { courts: [[...],...], waiting: [...] }
@@ -395,11 +435,17 @@
             return courtSigs.join('||') + '##' + [...waiting].sort().join('|');
         }
 
-        function renderResult(courts, waiting, repop) {
+        function renderResult(courts, waiting, repop, priority) {
+            priority = priority || [];
+
             let html = `<div class="results-heading">
                             <div class="stats-title">Kết quả ghép sân</div>
                             <div class="round-tag">Lần ${roundNumber}</div>
                          </div>`;
+
+            if (priority.length > 0) {
+                html += `<div class="priority-note">🔥 Những người ngồi ngoài lượt trước được ưu tiên xếp vào sân lần này.</div>`;
+            }
 
             let delay = 0;
             courts.forEach((courtPlayers, i) => {
@@ -413,7 +459,10 @@
                 if (courtPlayers.length === 0) {
                     html += `<div class="player-slot empty" style="grid-column: span 2;">Sân trống (Không đủ người)</div>`;
                 } else {
-                    courtPlayers.forEach(p => { html += `<div class="player-slot">${p}</div>`; });
+                    courtPlayers.forEach(p => {
+                        const isPriority = priority.includes(p);
+                        html += `<div class="player-slot">${isPriority ? '<span class="priority-tag" title="Ưu tiên: ngồi ngoài lượt trước">🔥</span>' : ''}${p}</div>`;
+                    });
                     for (let k = courtPlayers.length; k < 4; k++) {
                         html += `<div class="player-slot empty">Thiếu người</div>`;
                     }
@@ -450,7 +499,6 @@
             }
 
             const capacity = courtsCount * 4;
-            const totalGroupable = Math.min(players.length, capacity) + Math.max(0, players.length - capacity);
             // If capacity >= players, every court seat is filled by everyone and there's
             // effectively only ONE possible grouping — reshuffling can only reorder seats
             // within a court, not change who plays with whom. In that case skip the
@@ -458,12 +506,17 @@
             // let the pop animation communicate that a reshuffle happened.
             const onlyOneGroupingPossible = players.length <= capacity;
 
+            // Người từng ngồi ngoài ở lượt ghép TRƯỚC (và vẫn còn trong danh sách hiện tại)
+            // sẽ được đưa vào nhóm ưu tiên, luôn được xếp vào sân trước nhóm còn lại.
+            const priority = lastWaitingList.filter(name => players.includes(name));
+            const rest = players.filter(name => !priority.includes(name));
+
             let courts, waiting, signature;
             let attempts = 0;
             const maxAttempts = onlyOneGroupingPossible ? 1 : 25;
 
             do {
-                const shuffled = shuffleArray(players);
+                const shuffled = buildBaseOrder(priority, rest);
                 const built = buildCourts(shuffled);
                 courts = built.courts;
                 waiting = built.waiting;
@@ -474,14 +527,22 @@
             lastSignature = signature;
             roundNumber++;
 
-            renderResult(courts, waiting, !!isReshuffle);
+            renderResult(courts, waiting, !!isReshuffle, priority);
 
-            // Give quick visual + textual feedback that this is a *fresh* shuffle,
-            // which matters most exactly when the grouping looks unchanged
-            // (e.g. only 4 players and 1 court).
             if (onlyOneGroupingPossible && courts.length === 1 && waiting.length === 0) {
                 const heading = resultsContainer.querySelector('.results-heading .stats-title');
                 if (heading) heading.textContent = 'Kết quả ghép sân (đã đảo vị trí)';
+            }
+
+            // Chỉ "chốt" danh sách ngồi-ngoài để làm căn cứ ưu tiên cho LƯỢT GHÉP MỚI tiếp theo
+            // khi đây thực sự là một lượt ghép mới (bấm nút chính), KHÔNG chốt khi chỉ đang
+            // "Random lại" để đảo vị trí trong cùng một lượt — nếu không, người vừa được ưu
+            // tiên vào sân có thể bị đẩy ra ngoài ngay trong lượt đó rồi lại được ưu tiên tiếp,
+            // làm mất tác dụng của cơ chế.
+            if (!isReshuffle) {
+                lastWaitingList = waiting;
+                saveWaitingList();
+                renderPlayers();
             }
 
             setTimeout(() => {
